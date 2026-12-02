@@ -1,6 +1,6 @@
 import axios from "axios";
 
-const API = "http://host--aatithya-ai--cnkl59gw9v4t.code.run/api/";
+const API = "https://host--aatithya-ai--cnkl59gw9v4t.code.run/api/";
 
 const login_url = API + "login";
 const refresh_url = API + "token/refresh/";
