@@ -1,101 +1,10 @@
-// API client. In this mock build every request is answered in the browser by src/mock (no backend needed).
-import { MockError, mockMediaUrl, mockRequest } from './mock/server'
-const TOKEN_KEY = 'aatithya.token'
-
-export function getToken(): string {
-  try {
-    return localStorage.getItem(TOKEN_KEY) ?? ''
-  } catch {
-    return ''
-  }
-}
-export function setToken(t: string) {
-  try {
-    if (t) localStorage.setItem(TOKEN_KEY, t)
-    else localStorage.removeItem(TOKEN_KEY)
-  } catch {
-    /* storage unavailable (private mode): session just won't persist */
-  }
-}
-
-export class ApiError extends Error {
-  status: number
-  constructor(message: string, status: number) {
-    super(message)
-    this.status = status
-  }
-}
-
-type Query = Record<string, string | number | boolean | null | undefined>
-
-export function qs(params?: Query): string {
-  if (!params) return ''
-  const p = new URLSearchParams()
-  for (const [k, v] of Object.entries(params)) {
-    if (v === undefined || v === null || v === '' || v === 'all') continue
-    p.set(k, String(v))
-  }
-  const s = p.toString()
-  return s ? `?${s}` : ''
-}
-
-let onUnauthorized: () => void = () => {}
-export function setUnauthorizedHandler(fn: () => void) {
-  onUnauthorized = fn
-}
-
-async function request<T>(method: string, path: string, body?: unknown, params?: Query): Promise<T> {
-  // Mock mode: there is no backend. Requests are answered by the in-browser mock server (src/mock).
-  const flat: Record<string, string> = {}
-  for (const [k, v] of Object.entries(params ?? {})) {
-    if (v === undefined || v === null || v === '' || v === 'all') continue
-    flat[k] = String(v)
-  }
-  try {
-    return (await mockRequest(method, path, body, flat, getToken())) as T
-  } catch (e) {
-    if (e instanceof MockError) {
-      if (e.status === 401 && path !== '/auth/login') {
-        setToken('')
-        onUnauthorized()
-        throw new ApiError('Your session has expired. Please sign in again.', 401)
-      }
-      throw new ApiError(e.message, e.status)
-    }
-    throw e
-  }
-}
-
-export const api = {
-  get: <T>(path: string, params?: Query) => request<T>('GET', path, undefined, params),
-  post: <T>(path: string, body?: unknown, params?: Query) => request<T>('POST', path, body ?? {}, params),
-  put: <T>(path: string, body?: unknown) => request<T>('PUT', path, body ?? {}),
-  patch: <T>(path: string, body?: unknown) => request<T>('PATCH', path, body ?? {}),
-  del: <T>(path: string) => request<T>('DELETE', path),
-  /** URL for media elements (<audio>) that cannot send an Authorization header. */
-  mediaUrl: (path: string) => mockMediaUrl(path),
-  async download(path: string, params: Query, filename: string) {
-    const blob = await request<Blob>('GET', path, undefined, params)
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = filename
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 2000)
-  },
-}
-
-// ------------------------------------------------------------------ types
-
+// Shapes of the data the admin panel works with.
 export type Page =
   | 'dashboard' | 'agent' | 'calls' | 'live' | 'branches' | 'kb' | 'room_res' | 'table_res'
   | 'health' | 'users' | 'settings' | 'audit' | 'billing'
 
 export interface User {
   id: number
-  username: string
   email: string
   first_name: string
   last_name: string
@@ -107,7 +16,7 @@ export interface User {
   timezone: string
   branches: number[]
   all_branches: boolean
-  permissions: Record<string, string[]>
+  permissions: string[] | Record<string, string[]>
 }
 
 export interface Branch {
@@ -175,7 +84,7 @@ export interface KBEntry {
 }
 
 export interface AppUser {
-  id: number; username: string; email: string; first_name: string; last_name: string; name: string; role: string
+  id: number; email: string; first_name: string; last_name: string; name: string; role: string
   role_label: string; phone: string; branches: number[]; is_active: boolean; status: string; last_login: string | null
 }
 

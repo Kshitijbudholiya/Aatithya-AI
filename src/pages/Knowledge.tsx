@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../api'
-import type { KBEntry, List, Paged } from '../api'
+import { Link } from 'react-router-dom'
+import { kb_url, agent_url, server_get_request, server_post_request } from '../services/ServiceConnection'
+import type { KBEntry, List, Paged } from '../types'
 import { Badge, Btn, BranchSelect, Card, Empty, ErrorBox, Field, Icon, Loading, Modal, PageHead, Pager, StatusBadge, Switch, Tabs, useAuth, useBranches, useUi } from '../ui'
 import { cap, errMsg, fmtDateTime, useAsync, useDebounced } from '../util'
 
@@ -34,7 +35,7 @@ export default function Knowledge() {
   const { can } = useAuth()
   const { branch } = useBranches()
   const [tab, setTab] = useState<'entries' | 'test' | 'gaps'>('entries')
-  const gaps = useAsync(() => api.get<List<{ call_id: number; question: string; at: string }>>('/kb/unanswered', { branch }), [branch])
+  const gaps = useAsync(() => server_get_request(`${kb_url}/unanswered`, { branch }) as Promise<List<{ call_id: number; question: string; at: string }>>, [branch])
   const [prefill, setPrefill] = useState<Partial<KBEntry> | null>(null)
   const [refresh, setRefresh] = useState(0)
 
@@ -53,7 +54,7 @@ export default function Knowledge() {
             {gaps.data?.results.map((g) => (
               <tr key={g.call_id}><td>“{g.question}”</td><td className="muted">{fmtDateTime(g.at)}</td>
                 <td className="r">{can('kb', 'edit') && <Btn size="sm" icon="plus" onClick={() => { setPrefill({ title: g.question, content: '', category: 'faq' }); setTab('entries'); setRefresh((r) => r + 1) }}>Add answer</Btn>}
-                  <a href={`#/calls/${g.call_id}`} style={{ marginLeft: 10 }}>Listen</a></td></tr>
+                  <Link to={`/calls/${g.call_id}`} style={{ marginLeft: 10 }}>Listen</Link></td></tr>
             ))}
           </tbody></table>
           {gaps.loading && <Loading />}
@@ -75,19 +76,28 @@ function Entries({ prefill, clearPrefill }: { prefill: Partial<KBEntry> | null; 
   const [edit, setEdit] = useState<Partial<KBEntry> | null>(prefill)
   const [history, setHistory] = useState<KBEntry | null>(null)
   const [importing, setImporting] = useState(false)
+  const [reindexing, setReindexing] = useState(false)
   const dq = useDebounced(q)
-  const list = useAsync(() => api.get<Paged<KBEntry>>('/kb', { branch, q: dq, category, page, page_size: PAGE }), [branch, dq, category, page])
+  const list = useAsync(() => server_get_request(kb_url, { branch, q: dq, category, page, page_size: PAGE }) as Promise<Paged<KBEntry>>, [branch, dq, category, page])
   const first = useRef(true)
   useEffect(() => { if (first.current) { first.current = false; return } setPage(1) }, [branch, dq, category])
   useEffect(() => { if (prefill) clearPrefill() }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const editable = can('kb', 'edit')
   async function toggle(e: KBEntry) {
-    try { await api.patch(`/kb/${e.id}`, { enabled: !e.enabled }); list.reload() } catch (err) { toast(errMsg(err), true) }
+    try { await server_post_request(`${kb_url}/${e.id}/update`, { enabled: !e.enabled }); list.reload() } catch (err) { toast(errMsg(err), true) }
+  }
+  async function reindex() {
+    setReindexing(true)
+    try {
+      const r = (await server_post_request(`${kb_url}/reindex`)) as { indexed: number; removed: number }
+      toast(`Search index rebuilt: ${r.indexed} entries${r.removed ? `, ${r.removed} stale removed` : ''}`)
+      list.reload()
+    } catch (err) { toast(errMsg(err), true) } finally { setReindexing(false) }
   }
   async function remove(e: KBEntry) {
     if (!(await confirm({ title: 'Delete this entry?', body: `“${e.title}” will no longer be available to the agent.`, confirmLabel: 'Delete', danger: true }))) return
-    try { await api.del(`/kb/${e.id}`); toast('Entry deleted'); list.reload() } catch (err) { toast(errMsg(err), true) }
+    try { await server_post_request(`${kb_url}/${e.id}/delete`); toast('Entry deleted'); list.reload() } catch (err) { toast(errMsg(err), true) }
   }
 
   return (
@@ -100,6 +110,7 @@ function Entries({ prefill, clearPrefill }: { prefill: Partial<KBEntry> | null; 
         <select className="select sm" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Category">
           <option value="">All categories</option>{CATS.map((c) => <option key={c} value={c}>{cap(c)}</option>)}
         </select>
+        {editable && <Btn icon="refresh" busy={reindexing} onClick={reindex} title="Rebuild the search index the voice agent uses">Re-index</Btn>}
         {editable && <Btn icon="upload" onClick={() => setImporting(true)}>Import CSV</Btn>}
         {editable && <Btn variant="primary" icon="plus" onClick={() => setEdit({ title: '', content: '', category: 'faq', tags: '', enabled: true, branch: branch !== 'all' ? Number(branch) : user.role === 'super_admin' ? null : user.branches[0] })}>Add entry</Btn>}
       </div>
@@ -147,7 +158,7 @@ function EntryEditor({ entry, onClose, onSaved }: { entry: Partial<KBEntry>; onC
     setBusy(true)
     try {
       const body = { title: f.title, content: f.content, category: f.category, tags: f.tags ?? '', enabled: f.enabled ?? true, branch: f.branch ?? null }
-      if (f.id) await api.patch(`/kb/${f.id}`, body); else await api.post('/kb', body)
+      if (f.id) await server_post_request(`${kb_url}/${f.id}/update`, body); else await server_post_request(`${kb_url}/create`, body)
       toast('Saved. The agent will use this on its next call.')
       onSaved()
     } catch (e) { toast(errMsg(e), true); setBusy(false) }
@@ -181,9 +192,9 @@ function BranchOptions() {
 
 function History({ entry, canRestore, onClose, onRestored }: { entry: KBEntry; canRestore: boolean; onClose: () => void; onRestored: () => void }) {
   const { toast } = useUi()
-  const q = useAsync(() => api.get<List<{ id: number; title: string; content: string; created_by: string; created_at: string }>>(`/kb/${entry.id}/versions`), [entry.id])
+  const q = useAsync(() => server_get_request(`${kb_url}/${entry.id}/versions`) as Promise<List<{ id: number; title: string; content: string; created_by: string; created_at: string }>>, [entry.id])
   async function restore(id: number) {
-    try { await api.post(`/kb/${entry.id}/restore/${id}`); toast('Version restored'); onRestored() } catch (e) { toast(errMsg(e), true) }
+    try { await server_post_request(`${kb_url}/${entry.id}/restore/${id}`); toast('Version restored'); onRestored() } catch (e) { toast(errMsg(e), true) }
   }
   return (
     <Modal wide title={`History · ${entry.title}`} onClose={onClose}>
@@ -217,7 +228,7 @@ function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
   async function go() {
     setBusy(true)
     try {
-      const r = await api.post<{ created: number }>('/kb/import', { branch: target === 'all' ? null : Number(target), entries })
+      const r = await server_post_request(`${kb_url}/import`, { branch: target === 'all' ? null : Number(target), entries })
       toast(`${r.created} entries imported`); onDone()
     } catch (e) { toast(errMsg(e), true); setBusy(false) }
   }
@@ -250,13 +261,13 @@ function TestBox() {
   async function ask() {
     if (!msg.trim()) return
     setBusy(true); setErr('')
-    try { setRes(await api.post('/agent/test', { message: msg, branch: branch !== 'all' ? Number(branch) : undefined })) } catch (e) { setErr(errMsg(e)) } finally { setBusy(false) }
+    try { setRes(await server_post_request(`${agent_url}/test`, { message: msg, branch: branch !== 'all' ? Number(branch) : undefined })) } catch (e) { setErr(errMsg(e)) } finally { setBusy(false) }
   }
   return (
     <Card className="col">
-      <div className="banner info">Type what a guest might ask. You'll see which entries the agent would find and the answer it would base its reply on. No call is placed.</div>
+      <div className="banner info">Type what a guest might ask, in English or Hindi. You'll see which entries the voice agent's search finds and the reply the agent would give. No call is placed.</div>
       <div className="row">
-        <input className="input" value={msg} onChange={(e) => setMsg(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && ask()} placeholder="e.g. Do you allow pets? What time is dinner?" aria-label="Test question" />
+        <input className="input" value={msg} onChange={(e) => setMsg(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && ask()} placeholder="e.g. Do you allow pets? / चेक-इन का समय क्या है?" aria-label="Test question" />
         <Btn variant="primary" icon="send" busy={busy} onClick={ask}>Ask</Btn>
       </div>
       {err && <ErrorBox message={err} />}
@@ -264,7 +275,7 @@ function TestBox() {
         <div className="grid g2">
           <div><div className="label" style={{ marginBottom: 6 }}>Agent would say</div><div className="msg agent" style={{ maxWidth: '100%' }}>{res.reply}</div></div>
           <div><div className="label" style={{ marginBottom: 6 }}>Entries retrieved</div>
-            {res.retrieved.length ? res.retrieved.map((r) => <div key={r.id} className="row" style={{ marginBottom: 4 }}><Badge tone="indigo">{cap(r.category)}</Badge><span className="grow">{r.title}</span><span className="muted num">match {r.score}</span></div>)
+            {res.retrieved.length ? res.retrieved.map((r) => <div key={r.id} className="row" style={{ marginBottom: 4 }}><Badge tone="indigo">{cap(r.category)}</Badge><span className="grow">{r.title}</span><span className="muted num">match {Math.round(r.score * 100)}%</span></div>)
               : <span className="muted">Nothing matched — the agent would offer to transfer the call. Add an entry to cover this question.</span>}
           </div>
         </div>

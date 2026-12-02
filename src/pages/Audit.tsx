@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../api'
-import type { Paged } from '../api'
+import { audit_url, server_get_request } from '../services/ServiceConnection'
+import type { Paged } from '../types'
 import { Badge, Card, Empty, ErrorBox, Icon, Loading, PageHead, Pager } from '../ui'
 import { fmtDateTime, useAsync, useDebounced } from '../util'
 
@@ -14,7 +14,7 @@ export default function Audit() {
   const [to, setTo] = useState('')
   const [page, setPage] = useState(1)
   const dq = useDebounced(q)
-  const list = useAsync(() => api.get<Paged<Entry>>('/audit', { q: dq, from, to, page, page_size: PAGE }), [dq, from, to, page])
+  const list = useAsync(() => server_get_request(audit_url, { q: dq, from, to, page, page_size: PAGE }) as Promise<Paged<Entry>>, [dq, from, to, page])
   const first = useRef(true)
   useEffect(() => { if (first.current) { first.current = false; return } setPage(1) }, [dq, from, to])
   return (

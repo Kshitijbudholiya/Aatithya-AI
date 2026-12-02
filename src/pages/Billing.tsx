@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { api } from '../api'
+import { billing_url, server_get_request } from '../services/ServiceConnection'
 import { BarChart, C, Donut, HBars } from '../charts'
 import { Card, CardHead, ErrorBox, Kpi, Legend, Loading, PageHead, Seg, useBranches } from '../ui'
 import { addDays, fmtDate, inr, parseDate, todayIso, useAsync } from '../util'
@@ -24,7 +24,7 @@ export default function Billing() {
   const [from, setFrom] = useState(addDays(todayIso(), -29))
   const [to, setTo] = useState(todayIso())
   const bad = range === 'custom' && (from > to)
-  const q = useAsync(() => (bad ? Promise.resolve(null) : api.get<Resp>('/billing/summary', { branch, range, ...(range === 'custom' ? { from, to } : {}) })), [branch, range, from, to])
+  const q = useAsync(() => (bad ? Promise.resolve(null) : (server_get_request(billing_url, { branch, range, ...(range === 'custom' ? { from, to } : {}) }) as Promise<Resp>)), [branch, range, from, to])
   const r = q.data
   return (
     <>

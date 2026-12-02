@@ -1,5 +1,71 @@
-from django.urls import path, include
+from django.urls import path
+from .views import views, views_admin, views_ops, views_content, views_system
 
 urlpatterns = [
-    
+    path('login', views.loginUser, name="Login"),
+    path('token/refresh/', views.refreshToken, name='token_refresh'),
+    path('profile', views_system.update_profile),
+    path('change-password', views_system.change_password),
+
+    path('calls', views_admin.fetch_calls, name='Calls'),
+    path('calls/<int:call_id>', views_admin.fetch_call_detail, name='CallDetail'),
+    path('calls/<int:call_id>/update', views_admin.update_call),
+    path('calls/<int:call_id>/delete', views_admin.delete_call),
+    path('calls/<int:call_id>/recording', views_admin.call_recording),
+
+    path('branches', views_ops.list_branches),
+    path('branches/create', views_ops.create_branch),
+    path('branches/<int:branch_id>/update', views_ops.update_branch),
+    path('branches/<int:branch_id>/archive', views_ops.archive_branch),
+    path('room-types', views_ops.list_room_types),
+    path('room-types/create', views_ops.create_room_type),
+    path('room-types/<int:pk>/update', views_ops.update_room_type),
+    path('room-types/<int:pk>/delete', views_ops.delete_room_type),
+    path('dining-tables', views_ops.list_tables),
+    path('dining-tables/create', views_ops.create_table),
+    path('dining-tables/<int:pk>/update', views_ops.update_table),
+    path('dining-tables/<int:pk>/delete', views_ops.delete_table),
+
+    path('room-reservations', views_ops.list_room_res),
+    path('room-reservations/availability', views_ops.room_availability),
+    path('room-reservations/create', views_ops.create_room_res),
+    path('room-reservations/<int:pk>/update', views_ops.update_room_res),
+    path('room-reservations/<int:pk>/delete', views_ops.delete_room_res),
+    path('table-reservations', views_ops.list_table_res),
+    path('table-reservations/availability', views_ops.table_availability),
+    path('table-reservations/create', views_ops.create_table_res),
+    path('table-reservations/<int:pk>/update', views_ops.update_table_res),
+    path('table-reservations/<int:pk>/delete', views_ops.delete_table_res),
+    path('table-reservations/<int:pk>/move', views_ops.move_table_res),
+
+    path('live', views_ops.list_live),
+    path('live/<int:pk>/end', views_ops.end_live),
+    path('live/<int:pk>/listen', views_ops.listen_live),
+
+    path('kb', views_content.list_kb),
+    path('kb/unanswered', views_content.list_unanswered),
+    path('kb/create', views_content.create_kb),
+    path('kb/import', views_content.import_kb),
+    path('kb/reindex', views_content.reindex_kb),
+    path('kb/<int:pk>/update', views_content.update_kb),
+    path('kb/<int:pk>/delete', views_content.delete_kb),
+    path('kb/<int:pk>/versions', views_content.list_kb_versions),
+    path('kb/<int:pk>/restore/<int:version_id>', views_content.restore_kb_version),
+
+    path('agent', views_content.get_agent),
+    path('agent/publish', views_content.publish_agent),
+    path('agent/rollback/<int:version>', views_content.rollback_agent),
+    path('settings/<str:name>', views_content.settings_section),
+
+    path('dashboard', views_system.get_dashboard),
+    path('dashboard/export', views_system.export_dashboard),
+    path('billing', views_system.get_billing),
+    path('health', views_system.get_health),
+    path('health/probe', views_system.probe_health),
+    path('health/<str:key>/update', views_system.update_health),
+    path('users', views_system.list_users),
+    path('users/create', views_system.create_user),
+    path('users/<int:pk>/update', views_system.update_user),
+    path('roles', views_system.list_roles),
+    path('audit', views_system.list_audit),
 ]

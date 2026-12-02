@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
-import type { Branch, Page, User } from './api'
+import type { Branch, Page, User } from './types'
 import { cap } from './util'
 
 // ------------------------------------------------------------------ icons

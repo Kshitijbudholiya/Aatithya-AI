@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import { api } from '../api'
-import type { List, RoomReservation, RoomType } from '../api'
+import { Link } from 'react-router-dom'
+import { room_types_url, room_reservations_url, server_get_request, server_post_request } from '../services/ServiceConnection'
+import type { List, RoomReservation, RoomType } from '../types'
 import { Badge, Btn, BranchSelect, Card, Empty, ErrorBox, Field, Loading, Modal, PageHead, Seg, StatusBadge, useAuth, useBranches, useUi } from '../ui'
 import { addDays, cap, daysBetween, errMsg, fmtDate, inr, isoDate, parseDate, todayIso, useAsync } from '../util'
 
@@ -33,8 +34,8 @@ export default function RoomReservations() {
   const from = view === 'month' ? month.start : anchor
   const to = view === 'month' ? month.end : addDays(anchor, view === 'list' ? 30 : DAYS - 1)
 
-  const res = useAsync(() => api.get<List<RoomReservation>>('/room-reservations', { branch, from, to, all: 1 }), [branch, from, to])
-  const types = useAsync(() => api.get<List<RoomType>>('/room-types', { branch, all: 1 }), [branch])
+  const res = useAsync(() => server_get_request(room_reservations_url, { branch, from, to, all: 1 }) as Promise<List<RoomReservation>>, [branch, from, to])
+  const types = useAsync(() => server_get_request(room_types_url, { branch, all: 1 }) as Promise<List<RoomType>>, [branch])
   const reload = () => { res.reload(); types.reload() }
 
   const bookings = (res.data?.results ?? []).filter((r) => (!status || r.status === status) && (!q || `${r.guest_name} ${r.phone} ${r.room_number}`.toLowerCase().includes(q.toLowerCase())))
@@ -205,9 +206,9 @@ function RoomForm({ init, onClose, onSaved }: { init: Partial<RoomReservation>; 
   const { toast, confirm } = useUi()
   const [f, setF] = useState<Partial<RoomReservation>>(init)
   const [busy, setBusy] = useState(false)
-  const types = useAsync(() => api.get<List<RoomType>>('/room-types', { branch: f.branch, all: 1 }), [f.branch])
+  const types = useAsync(() => server_get_request(room_types_url, { branch: f.branch, all: 1 }) as Promise<List<RoomType>>, [f.branch])
   const ok = f.branch && f.room_type && f.check_in && f.check_out && f.check_out > f.check_in
-  const avail = useAsync(() => (ok ? api.get<{ results: { room_type: number; free: number; total: number }[] }>('/room-reservations/availability', { branch: f.branch, from: f.check_in, to: f.check_out, exclude: f.id }) : Promise.resolve(null)),
+  const avail = useAsync(() => (ok ? server_get_request(`${room_reservations_url}/availability`, { branch: f.branch, from: f.check_in, to: f.check_out, exclude: f.id }) as Promise<{ results: { room_type: number; free: number; total: number }[] }> : Promise.resolve(null)),
     [f.branch, f.room_type, f.check_in, f.check_out, f.id])
   const free = avail.data?.results.find((a) => a.room_type === f.room_type)
   const editable = can('room_res', 'edit')
@@ -223,7 +224,7 @@ function RoomForm({ init, onClose, onSaved }: { init: Partial<RoomReservation>; 
     if (!body.guest_name?.trim()) { toast('Guest name is required', true); return }
     setBusy(true)
     try {
-      if (body.id) await api.patch(`/room-reservations/${body.id}`, body); else await api.post('/room-reservations', body)
+      if (body.id) await server_post_request(`${room_reservations_url}/${body.id}/update`, body); else await server_post_request(`${room_reservations_url}/create`, body)
       toast(body.id ? 'Booking updated' : 'Booking created'); onSaved()
     } catch (e) { toast(errMsg(e), true); setBusy(false) }
   }
@@ -232,7 +233,7 @@ function RoomForm({ init, onClose, onSaved }: { init: Partial<RoomReservation>; 
   }
   async function remove() {
     if (!(await confirm({ title: 'Delete this booking?', body: 'Use Cancel instead if you want to keep it in reports. Deleting removes it permanently.', confirmLabel: 'Delete', danger: true }))) return
-    try { await api.del(`/room-reservations/${f.id}`); toast('Booking deleted'); onSaved() } catch (e) { toast(errMsg(e), true) }
+    try { await server_post_request(`${room_reservations_url}/${f.id}/delete`); toast('Booking deleted'); onSaved() } catch (e) { toast(errMsg(e), true) }
   }
 
   return (
@@ -265,7 +266,7 @@ function RoomForm({ init, onClose, onSaved }: { init: Partial<RoomReservation>; 
         <Field label="Email"><input className="input" type="email" disabled={!editable} value={f.email ?? ''} onChange={(e) => set('email', e.target.value)} /></Field>
         <Field label="Booked via"><select className="select" disabled={!editable} value={f.source} onChange={(e) => set('source', e.target.value)}><option value="ai">AI agent</option><option value="staff">Staff</option><option value="web">Website</option></select></Field>
         <Field label="Special requests" span2><textarea className="textarea" style={{ minHeight: 60 }} disabled={!editable} value={f.notes ?? ''} onChange={(e) => set('notes', e.target.value)} /></Field>
-        {f.call && <div className="span2"><Badge tone="accent">Booked by phone</Badge> <a href={`#/calls/${f.call}`}>Listen to the call →</a></div>}
+        {f.call && <div className="span2"><Badge tone="accent">Booked by phone</Badge> <Link to={`/calls/${f.call}`}>Listen to the call →</Link></div>}
       </div>
     </Modal>
   )

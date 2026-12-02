@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { api } from '../api'
-import type { Report } from '../api'
+import { dashboard_url, server_get_request } from '../services/ServiceConnection'
+import type { Report } from '../types'
 import { BarChart, C, Donut, HBars, Heatmap, LineChart, Ring } from '../charts'
 import { Btn, Card, CardHead, ErrorBox, Kpi, Legend, Loading, PageHead, Seg, useAuth, useBranches, useUi } from '../ui'
 import { addDays, daysBetween, dur, errMsg, fmtDate, inr, num, parseDate, todayIso, useAsync } from '../util'
@@ -24,7 +24,7 @@ export default function Dashboard() {
   const customInvalid = range === 'custom' && (!from || !to || from > to || daysBetween(from, to) >= 366)
   const params = { range, branch, ...(range === 'custom' ? { from, to } : {}) }
   const q = useAsync(
-    () => (customInvalid ? Promise.resolve(null) : api.get<Report>('/dashboard/summary', params)),
+    () => (customInvalid ? Promise.resolve(null) : server_get_request(dashboard_url, params) as Promise<Report>),
     [range, branch, range === 'custom' ? from : '', range === 'custom' ? to : ''], 60000,
   )
   const r = q.data
@@ -34,7 +34,15 @@ export default function Dashboard() {
     try {
       const start = r?.range.start ?? todayIso()
       const end = r?.range.end ?? todayIso()
-      await api.download('/dashboard/export', params, `aatithya-report-${start}-to-${end}.xlsx`)
+      const blob = (await server_get_request(`${dashboard_url}/export`, params, { responseType: 'blob' })) as Blob
+      const href = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = href
+      a.download = `aatithya-report-${start}-to-${end}.xlsx`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(href), 2000)
       toast('Excel report downloaded')
     } catch (e) {
       toast(errMsg(e), true)
@@ -82,17 +90,17 @@ function Body({ r }: { r: Report }) {
     <div className="col gap-lg">
       <div className="grid g4">
         <Kpi label="Total calls" value={num(k.total_calls)} delta={{ cur: k.total_calls, prev: p.total_calls }} accent="var(--teal)"
-             sub={<span>{k.answered} answered · {k.missed} missed{k.failed ? ` · ${k.failed} failed` : ''}</span>} />
+          sub={<span>{k.answered} answered · {k.missed} missed{k.failed ? ` · ${k.failed} failed` : ''}</span>} />
         <Kpi label="Call cost" value={inr(k.total_cost, 0)} delta={{ cur: k.total_cost, prev: p.total_cost }} goodWhen="down" accent="var(--accent)"
-             sub={<span>{inr(k.cost_per_call)} per call</span>} />
+          sub={<span>{inr(k.cost_per_call)} per call</span>} />
         <Kpi label="Room reservations" value={num(k.room_reservations)} delta={{ cur: k.room_reservations, prev: p.room_reservations }} accent="var(--indigo)"
-             sub={<span>made in this period</span>} />
+          sub={<span>made in this period</span>} />
         <Kpi label="Table reservations" value={num(k.table_reservations)} delta={{ cur: k.table_reservations, prev: p.table_reservations }} accent="var(--rose)"
-             sub={<span>made in this period</span>} />
+          sub={<span>made in this period</span>} />
       </div>
       <div className="grid g4">
         <Kpi label="Cancellations" value={num(k.cancellations)} delta={{ cur: k.cancellations, prev: p.cancellations }} goodWhen="down"
-             sub={<span>{k.reschedules} rescheduled</span>} />
+          sub={<span>{k.reschedules} rescheduled</span>} />
         <Kpi label="Handled by AI alone" value={`${k.automation_rate}%`} sub={<span>{k.escalation_rate}% handed to a human</span>} />
         <Kpi label="Cost per AI booking" value={k.cost_per_booking ? inr(k.cost_per_booking) : '—'} sub={<span>{k.ai_bookings} bookings by phone</span>} />
         <Kpi label="Avg call · latency" value={dur(k.avg_duration_sec)} sub={<span>{k.avg_latency_ms} ms response · mood {k.avg_sentiment > 0 ? '+' : ''}{k.avg_sentiment}</span>} />
@@ -101,7 +109,7 @@ function Body({ r }: { r: Report }) {
       <div className="grid g-2-1">
         <Card>
           <CardHead title="Calls over time" sub={`${answeredPct}% of calls answered`}
-                    right={<Legend items={[{ label: 'Total', color: C.teal }, { label: 'Answered', color: C.indigo }, { label: 'Missed', color: C.danger }]} />} />
+            right={<Legend items={[{ label: 'Total', color: C.teal }, { label: 'Answered', color: C.indigo }, { label: 'Missed', color: C.danger }]} />} />
           {single ? <HBars items={[{ label: 'Total', value: k.total_calls }, { label: 'Answered', value: k.answered, color: C.indigo }, { label: 'Missed', value: k.missed, color: C.danger }]} />
             : <LineChart data={r.calls_by_day} x="date" xLabel={shortDate} area series={[
               { key: 'total', label: 'Total', color: C.teal }, { key: 'answered', label: 'Answered', color: C.indigo }, { key: 'missed', label: 'Missed', color: C.danger },
@@ -164,7 +172,7 @@ function Body({ r }: { r: Report }) {
         <Card>
           <CardHead title="Room occupancy trend" sub="Share of rooms occupied each night" />
           <LineChart data={occ.rooms.trend} x="date" xLabel={shortDate} area height={200} yFormat={(n) => `${Math.round(n)}%`}
-                     series={[{ key: 'pct', label: 'Occupancy', color: C.indigo }]} tipValue={(n) => `${n}%`} />
+            series={[{ key: 'pct', label: 'Occupancy', color: C.indigo }]} tipValue={(n) => `${n}%`} />
         </Card>
       )}
 

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { DragEvent } from 'react'
-import { api } from '../api'
-import type { DiningTable, List, TableReservation } from '../api'
+import { Link } from 'react-router-dom'
+import { dining_tables_url, table_reservations_url, server_get_request, server_post_request } from '../services/ServiceConnection'
+import type { DiningTable, List, TableReservation } from '../types'
 import { Badge, Btn, Card, Empty, ErrorBox, Field, Loading, Modal, PageHead, Seg, StatusBadge, useAuth, useBranches, useUi } from '../ui'
 import { addDays, cap, errMsg, fmtDate, isoDate, parseDate, todayIso, useAsync } from '../util'
 
@@ -31,8 +32,8 @@ export default function TableReservations() {
   const from = view === 'week' ? weekStart : date
   const to = view === 'week' ? addDays(weekStart, 6) : view === 'list' ? addDays(date, 6) : date
 
-  const tables = useAsync(() => (bid ? api.get<List<DiningTable>>('/tables', { branch: bid, all: 1 }) : Promise.resolve(null)), [bid])
-  const res = useAsync(() => (bid ? api.get<List<TableReservation>>('/table-reservations', { branch: bid, from, to, all: 1 }) : Promise.resolve(null)), [bid, from, to], 30000)
+  const tables = useAsync(() => (bid ? server_get_request(dining_tables_url, { branch: bid, all: 1 }) as Promise<List<DiningTable>> : Promise.resolve(null)), [bid])
+  const res = useAsync(() => (bid ? server_get_request(table_reservations_url, { branch: bid, from, to, all: 1 }) as Promise<List<TableReservation>> : Promise.resolve(null)), [bid, from, to], 30000)
   const reload = () => { res.reload(); tables.reload() }
   const rows = res.data?.results ?? []
   const active = (tables.data?.results ?? []).filter((t) => t.active).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
@@ -40,7 +41,7 @@ export default function TableReservations() {
   const shift = (dir: -1 | 1) => setDate(addDays(date, dir * (view === 'week' ? 7 : 1)))
   const create = (patch: Partial<TableReservation> = {}) => setEdit({ branch: Number(bid), date, time: '20:00:00', party_size: 2, duration_min: 90, status: 'confirmed', source: 'staff', ...patch })
   const move = async (id: number, body: { date?: string; time?: string; table?: number | null }) => {
-    try { await api.post(`/table-reservations/${id}/move`, body); toast('Reservation moved'); reload() } catch (e) { toast(errMsg(e), true) }
+    try { await server_post_request(`${table_reservations_url}/${id}/move`, body); toast('Reservation moved'); reload() } catch (e) { toast(errMsg(e), true) }
   }
   const title = view === 'week' ? `${fmtDate(weekStart)} – ${fmtDate(addDays(weekStart, 6))}` : view === 'list' ? `${fmtDate(date)} + 6 days` : parseDate(date).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
 
@@ -178,7 +179,7 @@ function TableForm({ init, tables, onClose, onSaved }: { init: Partial<TableRese
   const [busy, setBusy] = useState(false)
   const editable = can('table_res', 'edit')
   const set = <K extends keyof TableReservation>(k: K, v: TableReservation[K] | null | undefined) => setF((p) => ({ ...p, [k]: v as never }))
-  const avail = useAsync(() => (f.branch && f.date && f.time ? api.get<{ results: { table: number; name: string; seats: number; free: boolean; fits: boolean }[] }>('/table-reservations/availability', { branch: f.branch, date: f.date, time: f.time.slice(0, 5), party: f.party_size, duration: f.duration_min, exclude: f.id }) : Promise.resolve(null)),
+  const avail = useAsync(() => (f.branch && f.date && f.time ? server_get_request(`${table_reservations_url}/availability`, { branch: f.branch, date: f.date, time: f.time.slice(0, 5), party: f.party_size, duration: f.duration_min, exclude: f.id }) as Promise<{ results: { table: number; name: string; seats: number; free: boolean; fits: boolean }[] }> : Promise.resolve(null)),
     [f.branch, f.date, f.time, f.party_size, f.duration_min, f.id])
   const suggestions = avail.data?.results.filter((a) => a.free && a.fits) ?? []
   const chosen = avail.data?.results.find((a) => a.table === f.table)
@@ -188,7 +189,7 @@ function TableForm({ init, tables, onClose, onSaved }: { init: Partial<TableRese
     if (!body.guest_name?.trim()) { toast('Guest name is required', true); return }
     setBusy(true)
     try {
-      if (body.id) await api.patch(`/table-reservations/${body.id}`, body); else await api.post('/table-reservations', body)
+      if (body.id) await server_post_request(`${table_reservations_url}/${body.id}/update`, body); else await server_post_request(`${table_reservations_url}/create`, body)
       toast(body.id ? 'Booking updated' : 'Booking created'); onSaved()
     } catch (e) { toast(errMsg(e), true); setBusy(false) }
   }
@@ -197,7 +198,7 @@ function TableForm({ init, tables, onClose, onSaved }: { init: Partial<TableRese
   }
   async function remove() {
     if (!(await confirm({ title: 'Delete this booking?', body: 'Use Cancel to keep it in reports.', confirmLabel: 'Delete', danger: true }))) return
-    try { await api.del(`/table-reservations/${f.id}`); toast('Deleted'); onSaved() } catch (e) { toast(errMsg(e), true) }
+    try { await server_post_request(`${table_reservations_url}/${f.id}/delete`); toast('Deleted'); onSaved() } catch (e) { toast(errMsg(e), true) }
   }
   return (
     <Modal wide title={f.id ? `Booking · ${init.guest_name}` : 'New table booking'} onClose={onClose}
@@ -229,7 +230,7 @@ function TableForm({ init, tables, onClose, onSaved }: { init: Partial<TableRese
         <Field label="Occasion"><input className="input" disabled={!editable} value={f.occasion ?? ''} onChange={(e) => set('occasion', e.target.value)} placeholder="Birthday, anniversary…" /></Field>
         <Field label="Booked via"><select className="select" disabled={!editable} value={f.source} onChange={(e) => set('source', e.target.value)}><option value="ai">AI agent</option><option value="staff">Staff</option><option value="web">Website</option></select></Field>
         <Field label="Notes" span2><textarea className="textarea" style={{ minHeight: 56 }} disabled={!editable} value={f.notes ?? ''} onChange={(e) => set('notes', e.target.value)} /></Field>
-        {f.call && <div className="span2"><Badge tone="accent">Booked by phone</Badge> <a href={`#/calls/${f.call}`}>Listen to the call →</a></div>}
+        {f.call && <div className="span2"><Badge tone="accent">Booked by phone</Badge> <Link to={`/calls/${f.call}`}>Listen to the call →</Link></div>}
       </div>
     </Modal>
   )

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../api'
-import type { AppUser, Paged } from '../api'
+import { users_url, roles_url, server_get_request, server_post_request } from '../services/ServiceConnection'
+import type { AppUser, Paged } from '../types'
 import { Badge, Btn, Card, Empty, ErrorBox, Field, Icon, Loading, Modal, PageHead, Pager, StatusBadge, Tabs, useAuth, useBranches, useUi } from '../ui'
 import { ago, cap, errMsg, initials, useAsync, useDebounced } from '../util'
 
@@ -19,8 +19,8 @@ export default function Users() {
   const [edit, setEdit] = useState<Partial<AppUser> | null>(null)
   const dq = useDebounced(q)
   const { name } = useBranches()
-  const list = useAsync(() => api.get<Paged<AppUser>>('/users', { q: dq, role, page, page_size: PAGE }), [dq, role, page])
-  const roles = useAsync(() => api.get<RolesResp>('/roles'), [])
+  const list = useAsync(() => server_get_request(users_url, { q: dq, role, page, page_size: PAGE }) as Promise<Paged<AppUser>>, [dq, role, page])
+  const roles = useAsync(() => server_get_request(roles_url) as Promise<RolesResp>, [])
   const first = useRef(true)
   useEffect(() => { if (first.current) { first.current = false; return } setPage(1) }, [dq, role])
   const editable = can('users', 'edit')
@@ -36,7 +36,7 @@ export default function Users() {
           <div className="row wrap" style={{ padding: 14 }}>
             <div className="row" style={{ position: 'relative', flex: '1 1 240px' }}>
               <span style={{ position: 'absolute', left: 10, color: 'var(--faint)', display: 'flex' }}><Icon name="search" size={16} /></span>
-              <input className="input" style={{ paddingLeft: 32 }} placeholder="Search name, email, username…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search users" />
+              <input className="input" style={{ paddingLeft: 32 }} placeholder="Search name or email…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search users" />
             </div>
             <select className="select sm" value={role} onChange={(e) => setRole(e.target.value)} aria-label="Role"><option value="">All roles</option>{roles.data?.results.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}</select>
           </div>
@@ -44,7 +44,7 @@ export default function Users() {
           <div className="table-wrap"><table className="t"><thead><tr><th>Person</th><th>Role</th><th>Branches</th><th>Status</th><th>Last active</th><th /></tr></thead><tbody>
             {list.data?.results.map((u) => (
               <tr key={u.id}>
-                <td><div className="row"><span className="avatar">{initials(u.name)}</span><div><b>{u.name}</b>{u.id === user.id && <span className="muted"> (you)</span>}<div className="muted" style={{ fontSize: 12.5 }}>{u.email || u.username}</div></div></div></td>
+                <td><div className="row"><span className="avatar">{initials(u.name)}</span><div><b>{u.name}</b>{u.id === user.id && <span className="muted"> (you)</span>}<div className="muted" style={{ fontSize: 12.5 }}>{u.email}</div></div></div></td>
                 <td><Badge tone={ROLE_TONE[u.role]}>{u.role_label}</Badge></td>
                 <td>{u.role === 'super_admin' ? <span className="muted">All branches</span> : u.branches.length ? u.branches.map((b) => name(b)).join(', ') : <span className="faint">None assigned</span>}</td>
                 <td><StatusBadge status={u.status} /></td>
@@ -83,7 +83,7 @@ function UserForm({ init, onClose, onSaved }: { init: Partial<AppUser>; onClose:
   const { user } = useAuth()
   const { branches } = useBranches()
   const { toast, confirm } = useUi()
-  const [f, setF] = useState<Partial<AppUser> & { password?: string; username?: string }>(init)
+  const [f, setF] = useState<Partial<AppUser> & { password?: string }>(init)
   const [busy, setBusy] = useState(false)
   const isNew = !init.id
   const isSuper = user.role === 'super_admin'
@@ -94,18 +94,18 @@ function UserForm({ init, onClose, onSaved }: { init: Partial<AppUser>; onClose:
   const toggle = (id: number) => setF((p) => ({ ...p, branches: p.branches?.includes(id) ? p.branches.filter((x) => x !== id) : [...(p.branches ?? []), id] }))
 
   async function save() {
-    if (isNew && !f.username?.trim()) { toast('Choose a username', true); return }
+    if (isNew && !/^\S+@\S+\.\S+$/.test((f.email ?? '').trim())) { toast('Enter a valid email address', true); return }
     if (isNew && (f.password ?? '').length < 8) { toast('Password must be at least 8 characters', true); return }
     if (f.role !== 'super_admin' && !(f.branches?.length)) { toast('Assign at least one branch', true); return }
     setBusy(true)
     try {
-      if (isNew) await api.post('/users', f); else await api.patch(`/users/${init.id}`, f)
+      if (isNew) await server_post_request(`${users_url}/create`, f); else await server_post_request(`${users_url}/${init.id}/update`, f)
       toast(isNew ? 'User created' : 'User updated'); onSaved()
     } catch (e) { toast(errMsg(e), true); setBusy(false) }
   }
   async function setActive(active: boolean) {
     if (!active && !(await confirm({ title: `Disable ${init.name}?`, body: 'They are signed out and can no longer log in. You can re-enable them later.', confirmLabel: 'Disable', danger: true }))) return
-    try { await api.patch(`/users/${init.id}`, { is_active: active }); toast(active ? 'User enabled' : 'User disabled'); onSaved() } catch (e) { toast(errMsg(e), true) }
+    try { await server_post_request(`${users_url}/${init.id}/update`, { is_active: active }); toast(active ? 'User enabled' : 'User disabled'); onSaved() } catch (e) { toast(errMsg(e), true) }
   }
   return (
     <Modal wide title={isNew ? 'Add user' : `Edit ${init.name}`} onClose={onClose}
@@ -116,8 +116,7 @@ function UserForm({ init, onClose, onSaved }: { init: Partial<AppUser>; onClose:
       <div className="form-grid">
         <Field label="First name"><input className="input" value={f.first_name ?? ''} onChange={(e) => setF({ ...f, first_name: e.target.value })} autoFocus /></Field>
         <Field label="Last name"><input className="input" value={f.last_name ?? ''} onChange={(e) => setF({ ...f, last_name: e.target.value })} /></Field>
-        <Field label="Username (used to sign in)">{isNew ? <input className="input" value={f.username ?? ''} onChange={(e) => setF({ ...f, username: e.target.value })} autoComplete="off" /> : <input className="input" value={init.username} disabled />}</Field>
-        <Field label="Email"><input className="input" type="email" value={f.email ?? ''} onChange={(e) => setF({ ...f, email: e.target.value })} /></Field>
+        <Field label="Email (used to sign in)">{isNew ? <input className="input" type="email" value={f.email ?? ''} onChange={(e) => setF({ ...f, email: e.target.value })} autoComplete="off" /> : <input className="input" type="email" value={init.email} disabled />}</Field>
         <Field label="Phone"><input className="input" value={f.phone ?? ''} onChange={(e) => setF({ ...f, phone: e.target.value })} /></Field>
         <Field label={isNew ? 'Initial password' : 'Reset password'} hint={isNew ? 'At least 8 characters. Ask them to change it after signing in.' : 'Leave blank to keep the current password.'}>
           <input className="input" type="password" autoComplete="new-password" value={f.password ?? ''} onChange={(e) => setF({ ...f, password: e.target.value })} /></Field>

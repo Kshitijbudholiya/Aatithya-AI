@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
+import axios from 'axios'
 
 // ------------------------------------------------------------------ formatting
 export const inr = (n: number, digits = 2) =>
@@ -150,6 +151,18 @@ export function useWidth<T extends HTMLElement>(): [RefObject<T | null>, number]
 }
 
 export function errMsg(e: unknown): string {
+  if (axios.isAxiosError(e)) {
+    const data = e.response?.data
+    if (typeof data === 'string' && data && !data.startsWith('<')) return data
+    if (data && typeof data === 'object') {
+      const first = data.message ?? data.detail ?? data.error ?? Object.values(data)[0]
+      const text = Array.isArray(first) ? first[0] : first
+      if (typeof text === 'string' && text) return text
+    }
+    if (!e.response) return 'Cannot reach the server. Check that the backend is running.'
+    return e.message || 'Something went wrong'
+  }
+
   return e instanceof Error ? e.message : 'Something went wrong'
 }
 

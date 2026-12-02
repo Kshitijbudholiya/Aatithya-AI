@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { api } from '../api'
-import type { Branch, DiningTable, List, RoomType } from '../api'
+import { branches_url, room_types_url, dining_tables_url, server_get_request, server_post_request } from '../services/ServiceConnection'
+import type { Branch, DiningTable, List, RoomType } from '../types'
 import { Badge, Btn, Card, Empty, ErrorBox, Field, Icon, Loading, Modal, PageHead, Seg, StatusBadge, Tabs, useAuth, useBranches, useUi } from '../ui'
 import { cap, errMsg, inr, useAsync } from '../util'
 
@@ -17,7 +17,7 @@ export default function Branches() {
   const [q, setQ] = useState('')
   const [group, setGroup] = useState<'region' | 'none'>('region')
   const [edit, setEdit] = useState<Partial<Branch> | null>(null)
-  const list = useAsync(() => api.get<List<Branch>>('/branches'), [])
+  const list = useAsync(() => server_get_request(branches_url) as Promise<List<Branch>>, [])
   const all = list.data?.results ?? []
   const rows = all.filter((b) => !q || `${b.name} ${b.city} ${b.state}`.toLowerCase().includes(q.toLowerCase()))
   const groups = group === 'region'
@@ -84,15 +84,15 @@ function BranchEditor({ branch, onClose, onSaved }: { branch: Partial<Branch>; o
     setBusy(true)
     try {
       const body = { ...f, latitude: f.latitude === null || (f.latitude as unknown) === '' ? null : Number(f.latitude), longitude: f.longitude === null || (f.longitude as unknown) === '' ? null : Number(f.longitude) }
-      if (isNew) await api.post('/branches', body)
-      else await api.patch(`/branches/${branch.id}`, body)
+      if (isNew) await server_post_request(`${branches_url}/create`, body)
+      else await server_post_request(`${branches_url}/${branch.id}/update`, body)
       toast(isNew ? 'Branch added' : 'Branch saved')
       onSaved()
     } catch (e) { toast(errMsg(e), true); setBusy(false) }
   }
   async function archive() {
     if (!(await confirm({ title: `Archive ${branch.name}?`, body: 'The branch stops taking calls and disappears from filters. History is kept.', confirmLabel: 'Archive', danger: true }))) return
-    try { await api.del(`/branches/${branch.id}`); toast('Branch archived'); onSaved() } catch (e) { toast(errMsg(e), true) }
+    try { await server_post_request(`${branches_url}/${branch.id}/archive`); toast('Branch archived'); onSaved() } catch (e) { toast(errMsg(e), true) }
   }
 
   return (
@@ -141,28 +141,28 @@ function BranchEditor({ branch, onClose, onSaved }: { branch: Partial<Branch>; o
 
 function Inventory({ branch, editable }: { branch: Branch; editable: boolean }) {
   const { toast, confirm } = useUi()
-  const types = useAsync(() => api.get<List<RoomType>>('/room-types', { branch: branch.id, all: 1 }), [branch.id])
-  const tables = useAsync(() => api.get<List<DiningTable>>('/tables', { branch: branch.id, all: 1 }), [branch.id])
+  const types = useAsync(() => server_get_request(room_types_url, { branch: branch.id, all: 1 }) as Promise<List<RoomType>>, [branch.id])
+  const tables = useAsync(() => server_get_request(dining_tables_url, { branch: branch.id, all: 1 }) as Promise<List<DiningTable>>, [branch.id])
   const [rt, setRt] = useState<Partial<RoomType> | null>(null)
   const [tb, setTb] = useState<Partial<DiningTable> | null>(null)
 
   async function saveRt() {
     try {
       const body = { ...rt, branch: branch.id }
-      if (rt?.id) await api.patch(`/room-types/${rt.id}`, body); else await api.post('/room-types', body)
+      if (rt?.id) await server_post_request(`${room_types_url}/${rt.id}/update`, body); else await server_post_request(`${room_types_url}/create`, body)
       setRt(null); types.reload(); toast('Room type saved')
     } catch (e) { toast(errMsg(e), true) }
   }
   async function saveTb() {
     try {
       const body = { ...tb, branch: branch.id }
-      if (tb?.id) await api.patch(`/tables/${tb.id}`, body); else await api.post('/tables', body)
+      if (tb?.id) await server_post_request(`${dining_tables_url}/${tb.id}/update`, body); else await server_post_request(`${dining_tables_url}/create`, body)
       setTb(null); tables.reload(); toast('Table saved')
     } catch (e) { toast(errMsg(e), true) }
   }
   async function del(kind: 'room-types' | 'tables', id: number, label: string) {
     if (!(await confirm({ title: `Delete ${label}?`, body: kind === 'room-types' ? 'Room types with reservations cannot be deleted.' : 'Existing reservations keep their details but lose the table assignment.', confirmLabel: 'Delete', danger: true }))) return
-    try { await api.del(`/${kind}/${id}`); (kind === 'tables' ? tables : types).reload(); toast('Deleted') } catch (e) { toast('Could not delete: ' + errMsg(e), true) }
+    try { await server_post_request(`${kind === 'tables' ? dining_tables_url : room_types_url}/${id}/delete`); (kind === 'tables' ? tables : types).reload(); toast('Deleted') } catch (e) { toast('Could not delete: ' + errMsg(e), true) }
   }
 
   return (

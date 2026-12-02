@@ -1,8 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import type { ComponentType } from 'react'
-import { api, getToken, setToken, setUnauthorizedHandler } from './api'
-import type { Branch, List, Page, User } from './api'
-import { useRoute } from './router'
+import { Link, matchPath, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { branches_url, live_url, server_get_request, set_session_expired_handler, has_session, get_session_user, clear_session } from './services/ServiceConnection'
+import type { Branch, List, Page, User } from './types'
 import { applyTheme, getThemePref } from './theme'
 import { AuthCtx, BranchCtx, Icon, Loading, UiProvider, Btn } from './ui'
 import { initials, useAsync, useTableLabels } from './util'
@@ -21,15 +21,17 @@ const Users = lazy(() => import('./pages/Users'))
 const Settings = lazy(() => import('./pages/Settings'))
 const Audit = lazy(() => import('./pages/Audit'))
 const Billing = lazy(() => import('./pages/Billing'))
+const Test = lazy(() => import('./pages/Test'))
 
-interface RouteDef { path: string; page: Page; label: string; icon: string; group: string; el: ComponentType<{ param?: string }> }
+interface RouteDef { path: string; page: Page; label: string; icon: string; group: string; el: ComponentType }
 const ROUTES: RouteDef[] = [
   { path: '/', page: 'dashboard', label: 'Dashboard', icon: 'dashboard', group: 'Operations', el: Dashboard },
   { path: '/live', page: 'live', label: 'Live Calls', icon: 'phone', group: 'Operations', el: Live },
-  { path: '/calls', page: 'calls', label: 'Call Recordings', icon: 'recordings', group: 'Operations', el: Calls },
+  { path: '/calls/:id?', page: 'calls', label: 'Call Recordings', icon: 'recordings', group: 'Operations', el: Calls },
   { path: '/room-reservations', page: 'room_res', label: 'Room Reservations', icon: 'bed', group: 'Operations', el: RoomReservations },
   { path: '/table-reservations', page: 'table_res', label: 'Table Reservations', icon: 'utensils', group: 'Operations', el: TableReservations },
   { path: '/agent', page: 'agent', label: 'Agent', icon: 'bot', group: 'Configure', el: Agent },
+  { path: '/test', page: 'agent', label: 'Test Call', icon: 'phone', group: 'Configure', el: Test },
   { path: '/knowledge-base', page: 'kb', label: 'Knowledge Base', icon: 'book', group: 'Configure', el: Knowledge },
   { path: '/branches', page: 'branches', label: 'Branches', icon: 'building', group: 'Configure', el: Branches },
   { path: '/billing', page: 'billing', label: 'Billing & Usage', icon: 'receipt', group: 'Admin', el: Billing },
@@ -39,31 +41,46 @@ const ROUTES: RouteDef[] = [
   { path: '/settings', page: 'settings', label: 'Settings', icon: 'settings', group: 'Admin', el: Settings },
 ]
 
-function matchRoute(path: string): { route: RouteDef | null; param?: string } {
-  const exact = ROUTES.find((r) => r.path === path)
-  if (exact) return { route: exact }
-  const m = path.match(/^(\/[^/]+)\/([^/]+)$/)
-  if (m) {
-    const parent = ROUTES.find((r) => r.path === m[1])
-    if (parent) return { route: parent, param: m[2] }
-  }
-  return { route: null }
+/** The menu entry a URL belongs to, e.g. "/calls/12" -> Call Recordings. */
+const matchRoute = (pathname: string): RouteDef | null => ROUTES.find((r) => matchPath({ path: r.path, end: true }, pathname)) ?? null
+
+/** The link target of a route: "/calls/:id?" -> "/calls". */
+const linkTo = (r: RouteDef) => r.path.replace(/\/:id\?$/, '')
+
+function Blocked({ title, children }: { title: string; children: string }) {
+  return (
+    <div className="card card-pad" style={{ textAlign: 'center', padding: 48 }}>
+      <h2 style={{ fontFamily: 'var(--display)', fontSize: 24 }}>{title}</h2>
+      <p className="muted">{children}</p>
+      <Link to="/">Back to the dashboard</Link>
+    </div>
+  )
 }
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null)
-  const [booting, setBooting] = useState(!!getToken())
+  const [booting, setBooting] = useState(has_session())
 
+  const navigate = useNavigate()
   const logout = useCallback(() => {
-    setToken('')
+    clear_session()
     setUser(null)
-    window.location.hash = '/'
-  }, [])
+    navigate('/')
+  }, [navigate])
 
   useEffect(() => {
-    setUnauthorizedHandler(() => setUser(null))
-    if (!getToken()) return
-    api.get<User>('/auth/me').then(setUser).catch(() => setToken('')).finally(() => setBooting(false))
+    set_session_expired_handler(() => {
+      setUser(null)
+      navigate('/')
+    })
+  }, [navigate])
+
+  useEffect(() => {
+    if (!has_session()) return
+    const stored = get_session_user()
+    if (stored) setUser(stored)
+    else clear_session()
+    setBooting(false)
   }, [])
 
   if (booting) return <Loading />
@@ -75,22 +92,48 @@ export default function App() {
 }
 
 function Shell({ user, setUser, logout }: { user: User; setUser: (u: User) => void; logout: () => void }) {
-  const path = useRoute()
+  const { pathname } = useLocation()
   useTableLabels()
   const [navOpen, setNavOpen] = useState(false)
   const [branch, setBranchState] = useState<string>(() => {
     try { return localStorage.getItem('aatithya.branch') || 'all' } catch { return 'all' }
   })
-  const branchesQ = useAsync(() => api.get<List<Branch>>('/branches'), [])
-  const liveQ = useAsync(
-    () => (user.permissions.live?.includes('view') ? api.get<{ active: number }>('/live-calls') : Promise.resolve({ active: 0 })),
-    [user.id], 20000,
+  const branchesQ = useAsync(() => server_get_request(branches_url) as Promise<List<Branch>>, [])
+
+  const can = useCallback(
+    (page: Page, action = 'view') => {
+      const permissions = user.permissions
+
+      if (Array.isArray(permissions)) {
+        return permissions.includes(`${page}.${action}`)
+      }
+
+      if (permissions && typeof permissions === 'object') {
+        const actions = permissions[page]
+
+        if (Array.isArray(actions)) {
+          return actions.includes(action)
+        }
+      }
+
+      return false
+    },
+    [user.permissions],
   )
 
-  const can = useCallback((page: Page, action = 'view') => !!user.permissions[page]?.includes(action), [user])
+  const liveQ = useAsync(
+    () => (
+      can('live')
+        ? server_get_request(live_url) as Promise<{ active: number }>
+        : Promise.resolve({ active: 0 })
+    ),
+    [user.id, can],
+    20000,
+  )
+
   const auth = useMemo(() => ({
     user, can, logout,
-    refreshUser: () => { api.get<User>('/auth/me').then(setUser).catch(() => {}) },
+    refreshUser: () => { const stored = get_session_user(); if (stored) setUser(stored) },
   }), [user, can, logout, setUser])
 
   const branches = branchesQ.data?.results ?? []
@@ -103,17 +146,16 @@ function Shell({ user, setUser, logout }: { user: User; setUser: (u: User) => vo
     },
     reload: branchesQ.reload,
     name: (id: number | null | undefined) => branches.find((b) => b.id === id)?.name ?? '—',
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [branches, effective, branchesQ.reload])
 
-  const { route, param } = matchRoute(path)
+  const route = matchRoute(pathname)
   const visible = ROUTES.filter((r) => can(r.page))
   const groups = [...new Set(visible.map((r) => r.group))]
-  const allowed = route && can(route.page)
   const [theme, setTheme] = useState(getThemePref())
   const dark = document.documentElement.dataset.theme === 'dark'
 
-  useEffect(() => { setNavOpen(false) }, [path])
+  useEffect(() => { setNavOpen(false) }, [pathname])
   useEffect(() => {
     if (!navOpen) return
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setNavOpen(false) }
@@ -146,10 +188,10 @@ function Shell({ user, setUser, logout }: { user: User; setUser: (u: User) => vo
               <div key={g}>
                 <div className="nav-group">{g}</div>
                 {visible.filter((r) => r.group === g).map((r) => (
-                  <a key={r.path} href={`#${r.path}`} onClick={() => setNavOpen(false)} className={'nav-link' + (route?.path === r.path ? ' active' : '')}>
+                  <NavLink key={r.path} to={linkTo(r)} end={r.path === '/'} onClick={() => setNavOpen(false)} className={({ isActive }) => 'nav-link' + (isActive ? ' active' : '')}>
                     <Icon name={r.icon} /> {r.label}
                     {r.page === 'live' && (liveQ.data?.active ?? 0) > 0 && <span className="live-dot" title={`${liveQ.data?.active} live`} />}
-                  </a>
+                  </NavLink>
                 ))}
               </div>
             ))}
@@ -168,25 +210,27 @@ function Shell({ user, setUser, logout }: { user: User; setUser: (u: User) => vo
               ) : <span className="muted">{branches[0]?.name}</span>}
               <span className="grow" />
               <Btn variant="ghost" icon={dark ? 'sun' : 'moon'} onClick={toggleTheme} aria-label="Toggle dark mode" />
-              <a href="#/settings" className="row" style={{ color: 'inherit', textDecoration: 'none' }}>
+              <Link to="/settings" className="row" style={{ color: 'inherit', textDecoration: 'none' }}>
                 <span className="avatar">{initials(user.name)}</span>
                 <span style={{ lineHeight: 1.2 }} className="hide-sm">
                   <b>{user.name}</b><br /><span className="muted" style={{ fontSize: 12 }}>{user.role_label}</span>
                 </span>
-              </a>
+              </Link>
               <Btn variant="ghost" icon="logout" onClick={logout} aria-label="Sign out" title="Sign out" />
             </header>
             <main className="content">
-              <div className="banner info" style={{ marginBottom: 16, fontSize: 13 }}>Demo mode — sample data generated in your browser; changes reset when you reload. No backend is connected.</div>
               {branchesQ.error && <div className="banner danger" style={{ marginBottom: 16 }}>{branchesQ.error}</div>}
               <Suspense fallback={<Loading />}>
-                {route && allowed ? <route.el key={route.path + effective} param={param} /> : (
-                  <div className="card card-pad" style={{ textAlign: 'center', padding: 48 }}>
-                    <h2 style={{ fontFamily: 'var(--display)', fontSize: 24 }}>{route ? 'No access' : 'Page not found'}</h2>
-                    <p className="muted">{route ? 'Your role does not include this page.' : 'That page does not exist.'}</p>
-                    <a href="#/">Back to the dashboard</a>
-                  </div>
-                )}
+                <Routes>
+                  {ROUTES.map((r) => (
+                    <Route
+                      key={r.path}
+                      path={r.path}
+                      element={can(r.page) ? <r.el key={effective} /> : <Blocked title="No access">Your role does not include this page.</Blocked>}
+                    />
+                  ))}
+                  <Route path="*" element={<Blocked title="Page not found">That page does not exist.</Blocked>} />
+                </Routes>
               </Suspense>
             </main>
           </div>

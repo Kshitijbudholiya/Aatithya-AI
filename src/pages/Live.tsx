@@ -1,22 +1,32 @@
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../api'
-import type { CallDetail } from '../api'
+import { listen_call_url, live_url, refresh_access_token, server_get_request, server_post_request } from '../services/ServiceConnection'
+import type { CallDetail } from '../types'
 import { Badge, Btn, Card, ErrorBox, Field, Icon, Loading, Modal, PageHead, Empty, Switch, useAuth, useBranches, useUi } from '../ui'
 import { clock, dur, errMsg, useAsync } from '../util'
 import { Mood } from './Calls'
 
 interface LiveResp { results: CallDetail[]; active: number; capacity: number; can_listen: boolean; can_end: boolean }
-const STATE_LABEL: Record<string, string> = { listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking', hold: 'Wrapping up' }
+const STATE_LABEL: Record<string, string> = { ringing: 'Ringing', active: 'In conversation', on_hold: 'Wrapping up', transferring: 'Transferring' }
+
+const b64 = (text: string) => {
+  const raw = atob(text)
+  const out = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i)
+  return out
+}
 
 export default function Live() {
-  const { can, user } = useAuth()
+  const { can } = useAuth()
   const { branch } = useBranches()
   const { toast } = useUi()
-  const q = useAsync(() => api.get<LiveResp>('/live-calls', { branch }), [branch], 3000)
+  const q = useAsync(() => server_get_request(live_url, { branch }) as Promise<LiveResp>, [branch], 3000)
   const [sel, setSel] = useState<number | null>(null)
   const [listening, setListening] = useState<number | null>(null)
   const [ending, setEnding] = useState<CallDetail | null>(null)
-  const audio = useRef<HTMLAudioElement>(null)
+  const sock = useRef<WebSocket | null>(null)
+  const actx = useRef<AudioContext | null>(null)
+  const cursor = useRef({ caller: 0, agent: 0 })
+  const agentSrc = useRef(new Set<AudioBufferSourceNode>())
   const chat = useRef<HTMLDivElement>(null)
 
   const calls = q.data?.results ?? []
@@ -27,28 +37,74 @@ export default function Live() {
   // stop listening when the call disappears (it ended)
   useEffect(() => {
     if (listening !== null && q.data && !calls.some((c) => c.id === listening)) {
-      audio.current?.pause()
-      setListening(null)
+      stopListening()
       toast('The call you were listening to has ended')
     }
   }, [q.data]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function listen(c: CallDetail) {
-    if (listening === c.id) { audio.current?.pause(); setListening(null); return }
-    try {
-      const r = await api.post<{ audio_url: string }>(`/live-calls/${c.id}/listen`)
-      if (audio.current) {
-        audio.current.src = api.mediaUrl(r.audio_url.replace(/^\/api/, ''))
-        audio.current.loop = true
-        await audio.current.play().catch(() => toast('Click the page once, then try again (the browser blocked audio).', true))
-      }
-      setListening(c.id)
-    } catch (e) { toast(errMsg(e), true) }
-  }
-  async function simulate() {
-    try { await api.post('/live-calls/simulate', { branch: branch !== 'all' ? Number(branch) : undefined }); q.reload(); toast('Simulated incoming call created') } catch (e) { toast(errMsg(e), true) }
+  function stopListening() {
+    const socket = sock.current
+    sock.current = null
+    socket?.close()
+    agentSrc.current.clear()
+    if (actx.current && actx.current.state !== 'closed') void actx.current.close()
+    actx.current = null
+    setListening(null)
   }
 
+  function playChunk(m: { who: 'caller' | 'agent'; rate: number; payload: string }) {
+    const ctx = actx.current
+    if (!ctx) return
+    const bytes = b64(m.payload)
+    const view = new DataView(bytes.buffer)
+    const count = Math.floor(bytes.length / 2)
+    if (!count) return
+    const buffer = ctx.createBuffer(1, count, m.rate)
+    const ch = buffer.getChannelData(0)
+    for (let i = 0; i < count; i++) ch[i] = view.getInt16(i * 2, true) / 32768
+    const src = ctx.createBufferSource()
+    src.buffer = buffer
+    src.connect(ctx.destination)
+    const at = Math.max(ctx.currentTime + 0.12, cursor.current[m.who])
+    src.start(at)
+    cursor.current[m.who] = at + buffer.duration
+    if (m.who === 'agent') {
+      agentSrc.current.add(src)
+      src.onended = () => agentSrc.current.delete(src)
+    }
+  }
+
+  async function listen(c: CallDetail) {
+    if (listening === c.id) { stopListening(); return }
+    stopListening()
+    try {
+      await server_post_request(`${live_url}/${c.id}/listen`)
+      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      const ctx = new AC()
+      await ctx.resume()
+      actx.current = ctx
+      cursor.current = { caller: 0, agent: 0 }
+      const token = await refresh_access_token()
+      const socket = new WebSocket(`${listen_call_url}?token=${encodeURIComponent(token)}&call=${c.id}`)
+      sock.current = socket
+      socket.onmessage = (e) => {
+        const m = JSON.parse(e.data as string)
+        if (m.event === 'audio') playChunk(m)
+        else if (m.event === 'clear') {
+          agentSrc.current.forEach((s) => { try { s.stop() } catch { /* already stopped */ } })
+          agentSrc.current.clear()
+          cursor.current.agent = 0
+        }
+      }
+      socket.onclose = (e) => {
+        if (sock.current !== socket) return
+        stopListening()
+        toast(e.code === 4401 ? 'Could not start listening (not allowed, or the call has ended).' : 'Listening stopped.', e.code === 4401)
+      }
+      setListening(c.id)
+    } catch (e) { stopListening(); toast(errMsg(e), true) }
+  }
+  useEffect(() => () => { sock.current?.close() }, [])
   const cap = q.data?.capacity ?? 20
   const active = q.data?.active ?? 0
   return (
@@ -58,17 +114,15 @@ export default function Live() {
           <span className="eq" aria-hidden="true"><i /><i /><i /><i /></span>
           <b className="num">{active}</b><span className="muted">of {cap} lines in use</span>
         </div>
-        {(user.role === 'super_admin' || user.role === 'manager') && <Btn icon="plus" onClick={simulate}>Simulate call</Btn>}
       </PageHead>
       {q.error && <ErrorBox message={q.error} retry={q.reload} />}
       {q.loading && !q.data && <Loading />}
       {listening !== null && (
         <div className="banner info" style={{ marginBottom: 14 }}>
           <Icon name="headphones" size={18} /><div className="grow">You are listening to call #{listening}. This is recorded in the audit log.</div>
-          <Btn size="sm" onClick={() => { audio.current?.pause(); setListening(null) }}>Stop listening</Btn>
+          <Btn size="sm" onClick={stopListening}>Stop listening</Btn>
         </div>
       )}
-      <audio ref={audio} hidden />
       {q.data && !calls.length && <Card><Empty title="No calls in progress">New calls appear here the moment a guest rings.</Empty></Card>}
       {calls.length > 0 && (
         <div className="grid live-split">
@@ -124,7 +178,7 @@ function EndDialog({ call, onClose, onDone }: { call: CallDetail; onClose: () =>
   const [busy, setBusy] = useState(false)
   async function go() {
     setBusy(true)
-    try { await api.post(`/live-calls/${call.id}/end`, { reason, play_closing: closing }); toast('Call ended'); onDone() } catch (e) { toast(errMsg(e), true); setBusy(false) }
+    try { await server_post_request(`${live_url}/${call.id}/end`, { reason, play_closing: closing }); toast('Call ended'); onDone() } catch (e) { toast(errMsg(e), true); setBusy(false) }
   }
   return (
     <Modal title="End this call?" onClose={onClose} footer={<><Btn onClick={onClose}>Keep call</Btn><Btn variant="danger" icon="phoneoff" busy={busy} disabled={!reason.trim()} onClick={go}>End call now</Btn></>}>

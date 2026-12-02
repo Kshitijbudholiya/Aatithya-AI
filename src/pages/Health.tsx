@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { api } from '../api'
-import type { ServiceHealth } from '../api'
+import { health_url, server_get_request, server_post_request } from '../services/ServiceConnection'
+import type { ServiceHealth } from '../types'
 import { C, Sparkline } from '../charts'
 import { Badge, Btn, Card, ErrorBox, Field, Loading, Modal, PageHead, StatusBadge, useAuth, useUi } from '../ui'
 import { ago, errMsg, fmtDateTime, num, useAsync } from '../util'
@@ -17,14 +17,14 @@ const KIND_ICON: Record<string, string> = { llm: '🧠', stt: '👂', tts: '🗣
 export default function Health() {
   const { can } = useAuth()
   const { toast } = useUi()
-  const q = useAsync(() => api.get<HealthResp>('/health'), [], 30000)
+  const q = useAsync(() => server_get_request(health_url) as Promise<HealthResp>, [], 30000)
   const [probing, setProbing] = useState(false)
   const [edit, setEdit] = useState<ServiceHealth | null>(null)
   const r = q.data
 
   async function probe() {
     setProbing(true)
-    try { q.setData(await api.post<HealthResp>('/health/probe')); toast('Checked all services') } catch (e) { toast(errMsg(e), true) } finally { setProbing(false) }
+    try { q.setData((await server_post_request(`${health_url}/probe`)) as HealthResp); toast('Checked all services') } catch (e) { toast(errMsg(e), true) } finally { setProbing(false) }
   }
   const banner = r?.overall === 'up' ? { cls: 'ok', text: 'All systems are working normally.' } : r?.overall === 'down' ? { cls: 'danger', text: 'A service is down. Calls may be failing.' } : { cls: 'warn', text: 'Some services need attention.' }
 
@@ -103,7 +103,7 @@ function EditService({ s, onClose, onSaved }: { s: ServiceHealth; onClose: () =>
   const [busy, setBusy] = useState(false)
   async function save() {
     setBusy(true)
-    try { await api.patch(`/health/${s.key}`, f); toast('Saved'); onSaved() } catch (e) { toast(errMsg(e), true); setBusy(false) }
+    try { await server_post_request(`${health_url}/${s.key}/update`, f); toast('Saved'); onSaved() } catch (e) { toast(errMsg(e), true); setBusy(false) }
   }
   return (
     <Modal title={`${s.name} · credits & alert limits`} onClose={onClose} footer={<><Btn onClick={onClose}>Cancel</Btn><Btn variant="primary" busy={busy} onClick={save}>Save</Btn></>}>
