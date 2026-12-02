@@ -44,8 +44,19 @@ function Section({ name, title, editable, render }: { name: string; title: strin
   useEffect(() => { if (q.data) setF(q.data) }, [q.data])
   const dirty = !!q.data && !!f && JSON.stringify(q.data) !== JSON.stringify(f)
   async function save() {
+    if (!f) return
+
     setBusy(true)
-    try { const r = (await server_post_request(`${settings_url}/${name}`, f)) as Obj; setF(r); q.setData(r); toast('Settings saved') } catch (e) { toast(errMsg(e), true) } finally { setBusy(false) }
+    try {
+      const r = (await server_post_request(`${settings_url}/${name}`, f)) as Obj
+      setF(r)
+      q.setData(r)
+      toast('Settings saved')
+    } catch (e) {
+      toast(errMsg(e), true)
+    } finally {
+      setBusy(false)
+    }
   }
   if (q.error) return <ErrorBox message={q.error} retry={q.reload} />
   if (!f) return <Loading />

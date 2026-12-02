@@ -1,6 +1,6 @@
 import axios from "axios";
 
-const API = "http://192.168.122.1:8000/api/";
+const API = "http://host--aatithya-ai--cnkl59gw9v4t.code.run/api/";
 
 const login_url = API + "login";
 const refresh_url = API + "token/refresh/";
@@ -29,7 +29,7 @@ const ACCESS_KEY = "access_token";
 const REFRESH_KEY = "refresh_token";
 const USER_KEY = "auth_user";
 
-let session_expired_handler = () => {};
+let session_expired_handler = () => { };
 
 const set_session_expired_handler = (handler) => {
   session_expired_handler = handler;
